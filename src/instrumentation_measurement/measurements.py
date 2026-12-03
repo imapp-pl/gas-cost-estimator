@@ -7,6 +7,7 @@ import re
 import shutil
 import sys
 import subprocess
+from tempfile import TemporaryDirectory
 from io import StringIO
 from pathlib import Path
 
@@ -102,7 +103,7 @@ class Measurements(object):
         besu = "besu"
 
         allowed_evms = {geth, evmone, nethermind,
-                        ethereumjs, erigon, revm, besu}
+                        ethereumjs, erigon, revm, besu, "guillotine"}
         if evm not in allowed_evms:
             print("Wrong evm parameter. Allowed are: {}".format(
                 ','.join(allowed_evms)))
@@ -111,7 +112,7 @@ class Measurements(object):
         header = ""
         if evm == geth or evm == erigon:
             header = "program_id,sample_id,total_time_ns,mem_allocs,mem_alloc_bytes"
-        elif evm == evmone:
+        elif evm in (evmone, "guillotine"):
             header = "program_id,sample_id,total_time_ns,iterations_count"
         elif evm == nethermind:
             header = "program_id,sample_id,total_time_ns,iterations_count,std_dev_time_ns,mem_allocs,mem_alloc_bytes"
@@ -126,6 +127,8 @@ class Measurements(object):
             if evm == geth:
                 instrumenter_result = self.run_geth_benchmark(
                     program, sample_size, exec_path)
+            elif evm == "guillotine":
+                instrumenter_result = self.run_guillotine_benchmark(program, sample_size, exec_path)
             elif evm == evmone:
                 instrumenter_result = self.run_evmone_benchmark(
                     program, sample_size, exec_path)
@@ -226,6 +229,42 @@ class Measurements(object):
             instrumenter_result = stdout.split('\n')[0]
             results.append(str(run_id) + "," + instrumenter_result)
         return results
+
+    def run_guillotine_benchmark(self, program, sample_size, exec_path):
+        if sample_size < 1:
+            raise ValueError("sample_size must be positive")
+        runner = exec_path or "guillotine-compare"
+        caller = "0x" + "11" * 20
+        contract = "0x" + "cc" * 20
+        zero = "0x" + "00" * 20
+        gas = "0x7fffffffffffffff"
+        code = program.bytecode[2:] if program.bytecode.startswith("0x") else program.bytecode
+        workload = {
+            "name": "gas-cost-estimator", "category": "opcode", "hardfork": "CANCUN",
+            "block": {"number": "0x1", "timestamp": "0x1", "coinbase": zero,
+                      "basefee": "0x0", "prevrandao": "0x" + "00" * 32,
+                      "gas_limit": gas, "chain_id": "0x1"},
+            "accounts": [
+                {"address": caller, "balance": "0x0", "nonce": 0, "code": "0x", "storage": []},
+                {"address": contract, "balance": "0x0", "nonce": 1, "code": "0x" + code, "storage": []},
+            ],
+            "tx": {"caller": caller, "to": contract, "value": "0x0", "input": "0x",
+                   "gas_price": "0x0", "gas_limit": gas, "nonce": 0},
+        }
+        with TemporaryDirectory() as directory:
+            fixture = Path(directory) / "workload.json"
+            fixture.write_text(json.dumps(workload))
+            output = subprocess.check_output([
+                runner, "--workload", str(fixture), "--engine", "guillotine",
+                "--mode", "warm", "--warmup", "2", "--iterations", str(sample_size),
+            ], text=True)
+        result = json.loads(output)
+        if result["status"] != "ok" or not result["success"]:
+            raise RuntimeError(f"Guillotine failed executing {program.id}: {result}")
+        samples = result["samples_ns"]
+        if len(samples) != sample_size:
+            raise ValueError(f"Guillotine returned {len(samples)} samples for {program.id}")
+        return [f"{index},{elapsed},1" for index, elapsed in enumerate(samples, 1)]
 
     def run_evmone_benchmark(self, program, sample_size, exec_path):
         if exec_path == "":
