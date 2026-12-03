@@ -145,3 +145,24 @@ Take snapshot
 ```
 _worldState.TakeSnapshot()
 ```
+
+## Guillotine
+
+Build the native comparison runner from [Guillotine](https://github.com/evmts/guillotine)
+with its pinned Zig toolchain and `zig build bench-compare-build`. Run from this
+repository with an input CSV containing `program_id` and `bytecode`.
+
+```sh
+python3 src/instrumentation_measurement/measurements.py measure \
+    --input_file programs.csv --evm guillotine --sample_size 10 \
+    --exec_path /path/to/guillotine/zig-out/bin/guillotine-compare
+```
+
+This adapter runs the Cancun interpreter against an in-memory account. Each CSV
+row contains the nanoseconds for one warm, state-reverted call. The native runner
+performs preflight and warmup outside those samples, checks gas and return data
+across iterations, and reports a failed execution as an error. Record the runner
+commit and machine alongside the CSV when sharing results.
+This runner currently requires successful bytecode. For example, `STOP_0` and
+`STOP_1` from the stage-4 STOP corpus produce samples; its intentional
+`INVALID_1` exceptional halt stops the run with an error.
